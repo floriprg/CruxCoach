@@ -709,7 +709,7 @@ internal fun KilterBoardVisualization(
                     // In legacy mode (browse), keep the orange indicator.
                     if (dragPreviewHoldId == pid) {
                         if (solidHoldFill && dragOriginHoldId != null) {
-                            val movingRole = activeHoldMap[dragOriginHoldId!!]?.roleId
+                            val movingRole = primaryHoldMap[dragOriginHoldId!!]?.roleId
                             val previewColor = movingRole
                                 ?.let { holdColorForRole(it, ledColors) }
                                 ?: selectedColor
