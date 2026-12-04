@@ -1,4 +1,4 @@
-name: Fork Debug APK
+name: Fork Release APK
 
 on:
   workflow_dispatch:
@@ -10,11 +10,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: fork-debug-apk-${{ github.ref }}
+  group: fork-release-apk-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  assemble-debug:
+  assemble-release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -24,11 +24,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Assemble debug APK
-        run: ./gradlew :androidApp:assembleDebug --console=plain
-      - name: Upload debug APK
+      - name: Assemble release APK
+        run: ./gradlew :androidApp:assembleRelease --console=plain
+      - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
-          name: cruxcoach-debug-apk
-          path: androidApp/build/outputs/apk/debug/*.apk
+          name: cruxcoach-release-apk
+          path: androidApp/build/outputs/apk/release/*.apk
           if-no-files-found: error
