@@ -104,6 +104,9 @@ data class SettingsState(
     val lastSyncTimestamp: String? = null,
     val hasAssessment: Boolean = false,
     val ledColors: LedHoldColors = LedHoldColors(),
+    val dualBoulderAllowOverlap: Boolean = false,
+    val dualBoulderCustomColorsEnabled: Boolean = false,
+    val dualBoulderLedColors: LedHoldColors = LedHoldColors.dualBoulderDefault(),
     val bleAutoDisconnectSeconds: Int = 0,
     val singleConnectionBoardSendMode: BoardSendMode = BoardSendMode.AUTOMATIC,
     /** Mirrors UserPreferences.multiConnectionBoardSendMode's default — a
@@ -360,6 +363,9 @@ class SettingsViewModel @Inject constructor(
             }
             // Start collectors for live updates after initial load
             launch { userPreferences.ledHoldColors.collect { colors -> _state.update { it.copy(ledColors = colors) } } }
+            launch { userPreferences.dualBoulderAllowOverlap.collect { allow -> _state.update { it.copy(dualBoulderAllowOverlap = allow) } } }
+            launch { userPreferences.dualBoulderCustomColorsEnabled.collect { enabled -> _state.update { it.copy(dualBoulderCustomColorsEnabled = enabled) } } }
+            launch { userPreferences.dualBoulderLedColors.collect { colors -> _state.update { it.copy(dualBoulderLedColors = colors) } } }
             launch {
                 userPreferences.singleConnectionBoardSendMode.collect { mode ->
                     _state.update { it.copy(singleConnectionBoardSendMode = mode) }
@@ -652,6 +658,30 @@ class SettingsViewModel @Inject constructor(
             ) {
                 bleConnection.resendWithColors(LedHoldColors.kilterStandard().toRoleColorMap())
             }
+        }
+    }
+
+    fun updateDualBoulderAllowOverlap(allow: Boolean) {
+        viewModelScope.launch {
+            userPreferences.setDualBoulderAllowOverlap(allow)
+        }
+    }
+
+    fun updateDualBoulderCustomColorsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            userPreferences.setDualBoulderCustomColorsEnabled(enabled)
+        }
+    }
+
+    fun updateDualBoulderLedColor(roleId: Int, colorByte: Int) {
+        viewModelScope.launch {
+            userPreferences.setDualBoulderLedColor(roleId, colorByte)
+        }
+    }
+
+    fun resetDualBoulderLedColors() {
+        viewModelScope.launch {
+            userPreferences.resetDualBoulderLedColors()
         }
     }
 

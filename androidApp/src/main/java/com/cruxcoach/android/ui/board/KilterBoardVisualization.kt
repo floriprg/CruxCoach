@@ -198,6 +198,8 @@ internal fun KilterBoardVisualization(
     onZoneSelected: ((BoardZone) -> Unit)? = null,
     /** Optional horizontally disjoint second boulder displayed simultaneously. */
     secondaryHolds: List<BoardHold> = emptyList(),
+    /** Optional distinct palette for [secondaryHolds]; falls back to [ledColors] when null. */
+    secondaryLedColors: LedHoldColors? = null,
     /** Placement-space X coordinate of the vertical separator between left and right boulders. */
     dualDividerX: Float? = null,
     modifier: Modifier = Modifier
@@ -205,12 +207,8 @@ internal fun KilterBoardVisualization(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
 
-    val activeHoldMap = remember(holds, secondaryHolds) {
-        buildMap(holds.size + secondaryHolds.size) {
-            secondaryHolds.forEach { put(it.placementId, it) }
-            holds.forEach { put(it.placementId, it) }
-        }
-    }
+    val primaryHoldMap = remember(holds) { holds.associateBy { it.placementId } }
+    val secondaryHoldMap = remember(secondaryHolds) { secondaryHolds.associateBy { it.placementId } }
     val layerColorsByPlacement = remember(projectionLayers) {
         buildMap<Int, List<Color>> {
             projectionLayers.forEach { layer ->
@@ -628,9 +626,18 @@ internal fun KilterBoardVisualization(
                     }
 
                     // Layer 4: Active hold circles (existing behavior — colored ring).
-                    if (activeHoldMap.isNotEmpty() && !(quantumModel != null && currentClimbIsLayered)) {
-                        val activeHold = activeHoldMap[pid]
+                    if ((primaryHoldMap.isNotEmpty() || secondaryHoldMap.isNotEmpty()) &&
+                        !(quantumModel != null && currentClimbIsLayered)
+                    ) {
+                        val primaryHold = primaryHoldMap[pid]
+                        val secondaryHold = if (primaryHold == null) secondaryHoldMap[pid] else null
+                        val activeHold = primaryHold ?: secondaryHold
                         if (activeHold != null) {
+                            val holdColors = if (secondaryHold != null) {
+                                secondaryLedColors ?: ledColors
+                            } else {
+                                ledColors
+                            }
                             val alpha = if (previewMode && currentFrameSet != null) {
                                 if (activeHold.placementId in currentFrameSet) 1.0f else 0.3f
                             } else 1.0f
@@ -641,7 +648,7 @@ internal fun KilterBoardVisualization(
                                 py,
                                 activeHold.roleId,
                                 markerScale,
-                                ledColors,
+                                holdColors,
                                 alpha,
                                 strokeWidth = if (quantumModel != null) {
                                     QUANTUM_DIODE_STROKE_DP.dp.toPx()

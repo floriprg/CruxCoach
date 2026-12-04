@@ -1811,6 +1811,7 @@ class BoardBleConnection(
         expectedQuantumPlayers: List<QuantumActivePlayer>? = null,
         expectedQuantumBoard: BoardLayerBoardIdentity? = null,
         expectedBrand: BoardBrand? = null,
+        placementColorOverrides: Map<Int, Int> = emptyMap(),
     ): Boolean = writeMutex.withLock {
         if (cleaningState.value.active) return false
         val cleaningTicket = cleaning.ticket()
@@ -1921,7 +1922,7 @@ class BoardBleConnection(
                     color = quantumColor,
                 )
             }
-            val holdPairs = if (roleColors != null) {
+            val holdPairs = if (roleColors != null || placementColorOverrides.isNotEmpty()) {
                 // Resolve each hold's colour by canonical role CLASS, not raw
                 // code. A climb authored on an Aurora board carries the editor's
                 // Kilter-style codes (12-15) while the board's colour map is
@@ -1929,10 +1930,13 @@ class BoardBleConnection(
                 // and fall back to the wrong palette. roleClass folds 1-4 /
                 // 12-15 / 42-44 onto the same role, so authored and catalogue
                 // climbs light identically in the board's own colours.
-                val byClass = roleColors.entries.associate { HoldRole.roleClass(it.key) to it.value }
+                val byClass = roleColors?.entries?.associate { HoldRole.roleClass(it.key) to it.value }.orEmpty()
                 holds.mapNotNull { hold ->
                     val led = placementToLed[hold.placementId] ?: return@mapNotNull null
-                    led to (byClass[HoldRole.roleClass(hold.roleId)] ?: BoardPacketEncoder.roleToColor(hold.roleId))
+                    val color = placementColorOverrides[hold.placementId]
+                        ?: byClass[HoldRole.roleClass(hold.roleId)]
+                        ?: BoardPacketEncoder.roleToColor(hold.roleId)
+                    led to color
                 }
             } else {
                 encoder.holdPairs(holds, placementToLed)

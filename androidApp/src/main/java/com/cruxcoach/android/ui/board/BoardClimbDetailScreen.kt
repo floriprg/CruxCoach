@@ -220,6 +220,7 @@ fun BoardClimbDetailScreen(
     if (state.dualBoulderPicker.show) {
         DualBoulderPickerSheet(
             pickerState = state.dualBoulderPicker,
+            allowOverlap = state.dualBoulderAllowOverlap,
             gradeScale = state.gradeScale,
             onQueryChange = viewModel::updateDualBoulderSearchQuery,
             onSelect = viewModel::selectPairedBoulder,
@@ -1996,12 +1997,16 @@ private fun ClimbDetailPageContent(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     contentAlignment = Alignment.Center,
                 ) {
+                    val secondaryLedColors = if (state.dualBoulderCustomColorsEnabled) {
+                        state.dualBoulderLedColors
+                    } else null
                     if (climb.brand == BoardBrand.MOONBOARD) {
                         MoonBoardVisualization(
                             frames = climb.frames,
                             assetState = rememberMoonBoardAsset(climb.layoutId),
                             variant = MoonBoardVariant.fromLayoutId(climb.layoutId),
                             secondaryFrames = state.pairedBoulder?.frames,
+                            secondaryLedColors = secondaryLedColors,
                             dualDividerColumn = state.pairedBoulder?.dividerX,
                             modifier = Modifier
                                 .testTag("boarddetail_visualization")
@@ -2024,6 +2029,7 @@ private fun ClimbDetailPageContent(
                                 state.boardLayers.layers
                             } else emptyList(),
                             secondaryHolds = state.pairedBoulder?.holds.orEmpty(),
+                            secondaryLedColors = secondaryLedColors,
                             dualDividerX = state.pairedBoulder?.dividerX,
                             modifier = Modifier
                                 .testTag("boarddetail_visualization")

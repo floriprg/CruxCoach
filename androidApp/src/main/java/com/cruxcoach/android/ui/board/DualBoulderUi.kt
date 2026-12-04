@@ -60,9 +60,20 @@ internal fun DualBoulderStrip(
     onRemovePaired: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val hasLeftRightSplit = paired.side != null
     val leftIsPaired = paired.side == BoulderSide.LEFT
-    val leftClimb = if (leftIsPaired) paired.climb else primaryClimb
-    val rightClimb = if (leftIsPaired) primaryClimb else paired.climb
+    val firstClimb = if (hasLeftRightSplit && leftIsPaired) paired.climb else primaryClimb
+    val secondClimb = if (hasLeftRightSplit && leftIsPaired) primaryClimb else paired.climb
+    val firstIsPaired = hasLeftRightSplit && leftIsPaired
+    val secondIsPaired = !firstIsPaired
+    val firstLabel = stringResource(
+        if (hasLeftRightSplit) R.string.dual_boulder_side_left_short
+        else R.string.dual_boulder_slot_first_short
+    )
+    val secondLabel = stringResource(
+        if (hasLeftRightSplit) R.string.dual_boulder_side_right_short
+        else R.string.dual_boulder_slot_second_short
+    )
 
     Surface(
         modifier = modifier
@@ -80,19 +91,19 @@ internal fun DualBoulderStrip(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             DualBoulderSidePill(
-                sideLabel = stringResource(R.string.dual_boulder_side_left_short),
-                climb = leftClimb,
+                sideLabel = firstLabel,
+                climb = firstClimb,
                 gradeScale = gradeScale,
-                isPaired = leftIsPaired,
-                onClick = if (leftIsPaired) onChangePaired else null,
+                isPaired = firstIsPaired,
+                onClick = if (firstIsPaired) onChangePaired else null,
                 modifier = Modifier.weight(1f),
             )
             DualBoulderSidePill(
-                sideLabel = stringResource(R.string.dual_boulder_side_right_short),
-                climb = rightClimb,
+                sideLabel = secondLabel,
+                climb = secondClimb,
                 gradeScale = gradeScale,
-                isPaired = !leftIsPaired,
-                onClick = if (!leftIsPaired) onChangePaired else null,
+                isPaired = secondIsPaired,
+                onClick = if (secondIsPaired) onChangePaired else null,
                 modifier = Modifier.weight(1f),
             )
             IconButton(
@@ -167,6 +178,7 @@ private fun DualBoulderSidePill(
 @Composable
 internal fun DualBoulderPickerSheet(
     pickerState: DualBoulderPickerState,
+    allowOverlap: Boolean,
     gradeScale: GradeScale,
     onQueryChange: (String) -> Unit,
     onSelect: (ClimbWithStats) -> Unit,
@@ -193,7 +205,8 @@ internal fun DualBoulderPickerSheet(
             if (!pickerState.isLoading && pickerState.totalCompatible > 0) {
                 Text(
                     text = stringResource(
-                        R.string.dual_boulder_picker_subtitle,
+                        if (allowOverlap) R.string.dual_boulder_picker_subtitle_overlap
+                        else R.string.dual_boulder_picker_subtitle,
                         pickerState.totalCompatible,
                     ),
                     style = MaterialTheme.typography.bodySmall,
@@ -240,7 +253,10 @@ internal fun DualBoulderPickerSheet(
                                 pickerState.query.trim(),
                             )
                         } else {
-                            stringResource(R.string.dual_boulder_picker_empty)
+                            stringResource(
+                                if (allowOverlap) R.string.dual_boulder_picker_empty_overlap
+                                else R.string.dual_boulder_picker_empty
+                            )
                         }
                         Text(
                             text = emptyText,
@@ -283,8 +299,11 @@ private fun DualBoulderCandidateRow(
     val climb = candidate.climb
     val grade = climb.difficultyAverage?.let { GradeDisplayHelper.formatDifficulty(it, gradeScale) }
     val sideText = stringResource(
-        if (candidate.side == BoulderSide.LEFT) R.string.dual_boulder_side_left
-        else R.string.dual_boulder_side_right
+        when (candidate.side) {
+            BoulderSide.LEFT -> R.string.dual_boulder_side_left
+            BoulderSide.RIGHT -> R.string.dual_boulder_side_right
+            null -> R.string.dual_boulder_side_overlap
+        }
     )
 
     Row(

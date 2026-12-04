@@ -196,19 +196,21 @@ data class PairedBoulderState(
     val climb: ClimbWithStats,
     val holds: List<BoardHold>,
     val frames: String,
-    /** Which side of the board this paired boulder sits on relative to the active climb. */
-    val side: BoulderSide,
-    /** Placement X coordinate (or MoonBoard fractional column) midway between the two boulders. */
-    val dividerX: Float,
+    /** Which side of the board this paired boulder sits on relative to the active climb,
+     *  or null when horizontal overlap is allowed and the two boulders overlap horizontally. */
+    val side: BoulderSide?,
+    /** Placement X coordinate (or MoonBoard fractional column) midway between the two boulders,
+     *  or null when the two boulders overlap horizontally. */
+    val dividerX: Float?,
 )
 
 /** One compatible candidate in the dual-boulder picker sheet. */
 data class DualBoulderCandidate(
     val climb: ClimbWithStats,
-    val side: BoulderSide,
+    val side: BoulderSide?,
 )
 
-/** State of the modal sheet for selecting a horizontally disjoint 2nd boulder. */
+/** State of the modal sheet for selecting a compatible 2nd boulder. */
 data class DualBoulderPickerState(
     val show: Boolean = false,
     val isLoading: Boolean = false,
@@ -224,6 +226,9 @@ internal fun ClimbDetailState.withLiveDeviceState(live: ClimbDetailState): Climb
         nearby = live.nearby,
         gradeScale = live.gradeScale,
         ledColors = live.ledColors,
+        dualBoulderAllowOverlap = live.dualBoulderAllowOverlap,
+        dualBoulderCustomColorsEnabled = live.dualBoulderCustomColorsEnabled,
+        dualBoulderLedColors = live.dualBoulderLedColors,
         restTimerTotalSeconds = live.restTimerTotalSeconds,
         restTimerAutoStart = live.restTimerAutoStart,
         zones = live.zones,
@@ -287,6 +292,9 @@ data class ClimbDetailState(
     val selectedBoardLayerColor: Int? = null,
     val pairedBoulder: PairedBoulderState? = null,
     val dualBoulderPicker: DualBoulderPickerState = DualBoulderPickerState(),
+    val dualBoulderAllowOverlap: Boolean = false,
+    val dualBoulderCustomColorsEnabled: Boolean = false,
+    val dualBoulderLedColors: LedHoldColors = LedHoldColors.dualBoulderDefault(),
     val listDialog: ListDialogState = ListDialogState(),
     val nearby: NearbySharingState = NearbySharingState(),
     /** Hex pubkey of the local NostrSigner. Used by the UI to gate
@@ -586,6 +594,42 @@ class BoardClimbDetailViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "ledHoldColors collect terminated", e)
+            }
+        }
+        viewModelScope.launch {
+            try {
+                combine(
+                    userPreferences.dualBoulderAllowOverlap,
+                    userPreferences.dualBoulderCustomColorsEnabled,
+                    userPreferences.dualBoulderLedColors,
+                ) { allowOverlap, customColorsEnabled, customColors ->
+                    Triple(allowOverlap, customColorsEnabled, customColors)
+                }.collect { (allowOverlap, customColorsEnabled, customColors) ->
+                    dualBoulderCacheKey = null
+                    _state.update { current ->
+                        val revalidated = current.pairedBoulder?.let { paired ->
+                            revalidatePairedBoulder(
+                                primaryBrand = current.climb?.brand,
+                                primaryLayoutId = current.climb?.layoutId ?: 0L,
+                                primaryHolds = current.holds,
+                                primaryFrames = current.climb?.frames.orEmpty(),
+                                placements = current.placements,
+                                paired = paired,
+                                allowOverlap = allowOverlap,
+                            )
+                        }
+                        current.copy(
+                            dualBoulderAllowOverlap = allowOverlap,
+                            dualBoulderCustomColorsEnabled = customColorsEnabled,
+                            dualBoulderLedColors = customColors,
+                            pairedBoulder = revalidated,
+                        )
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "dualBoulder preferences collect terminated", e)
             }
         }
         viewModelScope.launch {
@@ -934,7 +978,7 @@ class BoardClimbDetailViewModel @Inject constructor(
      */
     private var dualBoulderJob: Job? = null
     private var dualBoulderCacheKey: String? = null
-    private var dualBoulderCompatibleEntries: Map<String, Pair<BoulderSide, String>> = emptyMap()
+    private var dualBoulderCompatibleEntries: Map<String, Pair<BoulderSide?, String>> = emptyMap()
 
     private fun stopWorkForPreviousVariant() {
         playbackController.stopPlayback()
@@ -1671,6 +1715,7 @@ class BoardClimbDetailViewModel @Inject constructor(
                 primaryFrames = s.climb?.frames.orEmpty(),
                 placements = s.placements,
                 paired = paired,
+                allowOverlap = s.dualBoulderAllowOverlap,
             )
         }
         _state.update { it.copy(
@@ -1732,6 +1777,7 @@ class BoardClimbDetailViewModel @Inject constructor(
             primaryHolds = s.holds,
             placements = s.placements,
             candidate = hydratedCandidate,
+            allowOverlap = s.dualBoulderAllowOverlap,
         ) ?: return
 
         ascentLogger.finishQuickSequence()
@@ -1771,13 +1817,14 @@ class BoardClimbDetailViewModel @Inject constructor(
                 val brand = climb.brand
                 val layoutId = climb.layoutId.toInt()
                 val angle = snapshot.angle
-                val cacheKey = "${climb.uuid}|$angle|${snapshot.isMirrored}|${brand.wireValue}|$layoutId"
+                val allowOverlap = snapshot.dualBoulderAllowOverlap
+                val cacheKey = "${climb.uuid}|$angle|${snapshot.isMirrored}|${brand.wireValue}|$layoutId|$allowOverlap"
 
-                val compatibleEntries: Map<String, Pair<BoulderSide, String>> =
+                val compatibleEntries: Map<String, Pair<BoulderSide?, String>> =
                     if (dualBoulderCacheKey == cacheKey) {
                         dualBoulderCompatibleEntries
                     } else {
-                        val computed = computeCompatibleDualBoulders(snapshot, climb)
+                        val computed = computeCompatibleDualBoulders(snapshot, climb, allowOverlap)
                         dualBoulderCacheKey = cacheKey
                         dualBoulderCompatibleEntries = computed
                         computed
@@ -1863,25 +1910,31 @@ class BoardClimbDetailViewModel @Inject constructor(
     private fun computeCompatibleDualBoulders(
         snapshot: ClimbDetailState,
         climb: ClimbWithStats,
-    ): Map<String, Pair<BoulderSide, String>> {
+        allowOverlap: Boolean,
+    ): Map<String, Pair<BoulderSide?, String>> {
         val brand = climb.brand
         val layoutId = climb.layoutId.toInt()
         val angle = snapshot.angle
 
-        val primarySpan: HorizontalSpan
+        val primarySpan: HorizontalSpan?
+        val primaryIds: Set<Int>
         val xByPlacement: Map<Int, Long>
         val moonGridRows: Int
         if (brand == BoardBrand.MOONBOARD) {
             moonGridRows = MoonBoardVariant.fromLayoutId(climb.layoutId)?.gridRows
                 ?: MoonBoardVariant.GRID_ROWS
-            primarySpan = DualBoulderPolicy.moonBoardHorizontalSpan(climb.frames, moonGridRows)
+            primaryIds = DualBoulderPolicy.moonBoardHoldIds(climb.frames, moonGridRows)
                 ?: return emptyMap()
+            primarySpan = DualBoulderPolicy.moonBoardHorizontalSpan(climb.frames, moonGridRows)
+            if (!allowOverlap && primarySpan == null) return emptyMap()
             xByPlacement = emptyMap()
         } else {
             moonGridRows = MoonBoardVariant.GRID_ROWS
             xByPlacement = snapshot.placements.mapValues { it.value.x }
+            primaryIds = snapshot.holds.mapTo(HashSet()) { it.placementId }
+            if (primaryIds.isEmpty()) return emptyMap()
             primarySpan = DualBoulderPolicy.horizontalSpan(snapshot.holds, xByPlacement)
-                ?: return emptyMap()
+            if (!allowOverlap && primarySpan == null) return emptyMap()
         }
 
         val allRows = boardRepository.getAllFramesForHeatmap(
@@ -1895,16 +1948,27 @@ class BoardClimbDetailViewModel @Inject constructor(
             hsmExcludedMask = 0L,
         )
 
-        val result = LinkedHashMap<String, Pair<BoulderSide, String>>()
+        val result = LinkedHashMap<String, Pair<BoulderSide?, String>>()
         for (row in allRows) {
             if (row.uuid == climb.uuid) continue
+            val candidateIds = if (brand == BoardBrand.MOONBOARD) {
+                DualBoulderPolicy.moonBoardHoldIds(row.frames, moonGridRows)
+            } else {
+                DualBoulderPolicy.placementIdsFromFrames(row.frames)
+            } ?: continue
             val candidateSpan = if (brand == BoardBrand.MOONBOARD) {
                 DualBoulderPolicy.moonBoardHorizontalSpan(row.frames, moonGridRows)
             } else {
                 DualBoulderPolicy.horizontalSpanFromFrames(row.frames, xByPlacement)
-            } ?: continue
-            val side = DualBoulderPolicy.sideOf(candidateSpan, primarySpan) ?: continue
-            result[row.uuid] = side to row.frames
+            }
+            val match = DualBoulderPolicy.match(
+                primarySpan = primarySpan,
+                primaryIds = primaryIds,
+                candidateSpan = candidateSpan,
+                candidateIds = candidateIds,
+                allowOverlap = allowOverlap,
+            ) ?: continue
+            result[row.uuid] = match.side to row.frames
         }
         return result
     }
@@ -1914,40 +1978,53 @@ class BoardClimbDetailViewModel @Inject constructor(
         primaryHolds: List<BoardHold>,
         placements: Map<Int, BoardPlacement>,
         candidate: ClimbWithStats,
+        allowOverlap: Boolean,
     ): PairedBoulderState? {
         val brand = primary.brand
         return if (brand == BoardBrand.MOONBOARD) {
             val gridRows = MoonBoardVariant.fromLayoutId(primary.layoutId)?.gridRows
                 ?: MoonBoardVariant.GRID_ROWS
+            val primaryIds = DualBoulderPolicy.moonBoardHoldIds(primary.frames, gridRows)
+                ?: return null
+            val candidateIds = DualBoulderPolicy.moonBoardHoldIds(candidate.frames, gridRows)
+                ?: return null
             val primarySpan = DualBoulderPolicy.moonBoardHorizontalSpan(primary.frames, gridRows)
-                ?: return null
             val candidateSpan = DualBoulderPolicy.moonBoardHorizontalSpan(candidate.frames, gridRows)
-                ?: return null
-            val side = DualBoulderPolicy.sideOf(candidateSpan, primarySpan) ?: return null
-            val dividerX = DualBoulderPolicy.dividerX(primarySpan, candidateSpan) ?: return null
+            val match = DualBoulderPolicy.match(
+                primarySpan = primarySpan,
+                primaryIds = primaryIds,
+                candidateSpan = candidateSpan,
+                candidateIds = candidateIds,
+                allowOverlap = allowOverlap,
+            ) ?: return null
             PairedBoulderState(
                 climb = candidate,
                 holds = emptyList(),
                 frames = candidate.frames,
-                side = side,
-                dividerX = dividerX,
+                side = match.side,
+                dividerX = match.dividerX,
             )
         } else {
             val xByPlacement = placements.mapValues { it.value.x }
             val candidateHolds = BoardClimbParser.parseMultiFrames(candidate.frames).firstOrNull()
                 ?: return null
+            val primaryIds = primaryHolds.mapTo(HashSet()) { it.placementId }
+            val candidateIds = candidateHolds.mapTo(HashSet()) { it.placementId }
             val primarySpan = DualBoulderPolicy.horizontalSpan(primaryHolds, xByPlacement)
-                ?: return null
             val candidateSpan = DualBoulderPolicy.horizontalSpan(candidateHolds, xByPlacement)
-                ?: return null
-            val side = DualBoulderPolicy.sideOf(candidateSpan, primarySpan) ?: return null
-            val dividerX = DualBoulderPolicy.dividerX(primarySpan, candidateSpan) ?: return null
+            val match = DualBoulderPolicy.match(
+                primarySpan = primarySpan,
+                primaryIds = primaryIds,
+                candidateSpan = candidateSpan,
+                candidateIds = candidateIds,
+                allowOverlap = allowOverlap,
+            ) ?: return null
             PairedBoulderState(
                 climb = candidate,
                 holds = candidateHolds,
                 frames = candidate.frames,
-                side = side,
-                dividerX = dividerX,
+                side = match.side,
+                dividerX = match.dividerX,
             )
         }
     }
@@ -1959,27 +2036,40 @@ class BoardClimbDetailViewModel @Inject constructor(
         primaryFrames: String,
         placements: Map<Int, BoardPlacement>,
         paired: PairedBoulderState,
+        allowOverlap: Boolean,
     ): PairedBoulderState? {
         val brand = primaryBrand ?: return null
         return if (brand == BoardBrand.MOONBOARD) {
             val gridRows = MoonBoardVariant.fromLayoutId(primaryLayoutId)?.gridRows
                 ?: MoonBoardVariant.GRID_ROWS
+            val primaryIds = DualBoulderPolicy.moonBoardHoldIds(primaryFrames, gridRows)
+                ?: return null
+            val pairedIds = DualBoulderPolicy.moonBoardHoldIds(paired.frames, gridRows)
+                ?: return null
             val primarySpan = DualBoulderPolicy.moonBoardHorizontalSpan(primaryFrames, gridRows)
-                ?: return null
             val pairedSpan = DualBoulderPolicy.moonBoardHorizontalSpan(paired.frames, gridRows)
-                ?: return null
-            val side = DualBoulderPolicy.sideOf(pairedSpan, primarySpan) ?: return null
-            val dividerX = DualBoulderPolicy.dividerX(primarySpan, pairedSpan) ?: return null
-            paired.copy(side = side, dividerX = dividerX)
+            val match = DualBoulderPolicy.match(
+                primarySpan = primarySpan,
+                primaryIds = primaryIds,
+                candidateSpan = pairedSpan,
+                candidateIds = pairedIds,
+                allowOverlap = allowOverlap,
+            ) ?: return null
+            paired.copy(side = match.side, dividerX = match.dividerX)
         } else {
             val xByPlacement = placements.mapValues { it.value.x }
+            val primaryIds = primaryHolds.mapTo(HashSet()) { it.placementId }
+            val pairedIds = paired.holds.mapTo(HashSet()) { it.placementId }
             val primarySpan = DualBoulderPolicy.horizontalSpan(primaryHolds, xByPlacement)
-                ?: return null
             val pairedSpan = DualBoulderPolicy.horizontalSpan(paired.holds, xByPlacement)
-                ?: return null
-            val side = DualBoulderPolicy.sideOf(pairedSpan, primarySpan) ?: return null
-            val dividerX = DualBoulderPolicy.dividerX(primarySpan, pairedSpan) ?: return null
-            paired.copy(side = side, dividerX = dividerX)
+            val match = DualBoulderPolicy.match(
+                primarySpan = primarySpan,
+                primaryIds = primaryIds,
+                candidateSpan = pairedSpan,
+                candidateIds = pairedIds,
+                allowOverlap = allowOverlap,
+            ) ?: return null
+            paired.copy(side = match.side, dividerX = match.dividerX)
         }
     }
 

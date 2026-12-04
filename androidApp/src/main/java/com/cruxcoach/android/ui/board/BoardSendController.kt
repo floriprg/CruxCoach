@@ -39,6 +39,7 @@ import com.cruxcoach.data.repository.brand
 import com.cruxcoach.domain.board.BoardBrand
 import com.cruxcoach.domain.board.BoardHold
 import com.cruxcoach.domain.board.BoardClimbParser
+import com.cruxcoach.domain.board.HoldRole
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -128,6 +129,7 @@ internal class BoardSendController(
          */
         val holds: List<BoardHold>,
         val pairedClimbUuid: String? = null,
+        val secondaryColors: LedHoldColors? = null,
     )
 
     private fun ClimbDetailState.effectiveHolds(): List<BoardHold> =
@@ -138,6 +140,9 @@ internal class BoardSendController(
         angle = angle,
         holds = effectiveHolds(),
         pairedClimbUuid = pairedBoulder?.climb?.uuid,
+        secondaryColors = if (pairedBoulder != null && dualBoulderCustomColorsEnabled) {
+            dualBoulderLedColors
+        } else null,
     )
 
     private suspend fun sendIdentity(snapshot: ClimbDetailState): BoardSendIdentity? {
@@ -377,11 +382,22 @@ internal class BoardSendController(
                     updateMismatch(variant, boardSizeMismatch(identity))
                     return@launch
                 }
+                val placementColorOverrides = if (s.pairedBoulder != null && s.dualBoulderCustomColorsEnabled) {
+                    val secondaryByClass = s.dualBoulderLedColors.toRoleColorMap()
+                        .entries.associate { HoldRole.roleClass(it.key) to it.value }
+                    s.pairedBoulder.holds.associate { hold ->
+                        hold.placementId to (secondaryByClass[HoldRole.roleClass(hold.roleId)]
+                            ?: s.dualBoulderLedColors.hand)
+                    }
+                } else {
+                    emptyMap()
+                }
                 val success = bleConnection.sendClimb(
                     holdsToSend,
                     placementToLed,
                     roleColorMap,
                     expectedBrand = brand,
+                    placementColorOverrides = placementColorOverrides,
                 )
                 Log.i(TAG, "sendToBoard: writes done success=$success unmapped=$unmappedHolds")
                 updateForVariant(variant) { it.copy(

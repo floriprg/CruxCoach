@@ -3,6 +3,7 @@ package com.cruxcoach.domain.board
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -35,13 +36,43 @@ class DualBoulderPolicyTest {
     }
 
     @Test
-    fun overlappingSpansCannotDisplayTogether() {
-        val a = HorizontalSpan(minX = 10, maxX = 60)
-        val b = HorizontalSpan(minX = 40, maxX = 90)
+    fun overlappingSpansWithoutSharedHoldsAllowedOnlyWhenEnabled() {
+        val xByPlacement = mapOf(
+            100 to 10L,
+            101 to 60L,
+            200 to 30L,
+            201 to 80L,
+        )
+        val boulderA = listOf(BoardHold(100, 12), BoardHold(101, 14))
+        val boulderB = listOf(BoardHold(200, 12), BoardHold(201, 14))
 
-        assertFalse(DualBoulderPolicy.canDisplayTogether(a, b))
-        assertNull(DualBoulderPolicy.sideOf(a, b))
-        assertNull(DualBoulderPolicy.dividerX(a, b))
+        assertFalse(DualBoulderPolicy.canDisplayTogether(boulderA, boulderB, xByPlacement, allowOverlap = false))
+        assertTrue(DualBoulderPolicy.canDisplayTogether(boulderA, boulderB, xByPlacement, allowOverlap = true))
+
+        val match = DualBoulderPolicy.match(
+            primarySpan = DualBoulderPolicy.horizontalSpan(boulderA, xByPlacement),
+            primaryIds = setOf(100, 101),
+            candidateSpan = DualBoulderPolicy.horizontalSpan(boulderB, xByPlacement),
+            candidateIds = setOf(200, 201),
+            allowOverlap = true,
+        )
+        assertNotNull(match)
+        assertNull(match.side)
+        assertNull(match.dividerX)
+    }
+
+    @Test
+    fun sharedHoldsAreAlwaysRejectedEvenWhenOverlapAllowed() {
+        val xByPlacement = mapOf(
+            100 to 10L,
+            101 to 50L,
+            200 to 80L,
+        )
+        val boulderA = listOf(BoardHold(100, 12), BoardHold(101, 14))
+        val boulderB = listOf(BoardHold(101, 12), BoardHold(200, 14)) // shares placement 101
+
+        assertFalse(DualBoulderPolicy.canDisplayTogether(boulderA, boulderB, xByPlacement, allowOverlap = false))
+        assertFalse(DualBoulderPolicy.canDisplayTogether(boulderA, boulderB, xByPlacement, allowOverlap = true))
     }
 
     @Test
@@ -61,8 +92,8 @@ class DualBoulderPolicyTest {
             DualBoulderPolicy.horizontalSpanFromFrames("p100r12p101r13", xByPlacement),
         )
         assertEquals(
-            HorizontalSpan(80, 108),
-            DualBoulderPolicy.horizontalSpanFromFrames("p200r12p201r14", xByPlacement),
+            setOf(100, 101),
+            DualBoulderPolicy.placementIdsFromFrames("p100r12p101r13"),
         )
     }
 
@@ -78,26 +109,28 @@ class DualBoulderPolicyTest {
     }
 
     @Test
-    fun moonBoardColumnSpanAndDisjointCheck() {
+    fun moonBoardOverlapAndSharedHoldRules() {
         // Column A (col 0): holdId 1 (A1), holdId 12 (A2)
-        // Column D (col 3): holdId 4 (D1), holdId 26 (D3)
+        // Column D (col 3): holdId 4 (D1), holdId 15 (D2), holdId 26 (D3)
         // Column F (col 5): holdId 6 (F1)
         // Column K (col 10): holdId 11 (K1)
-        val leftFrames = "p1r42p4r43p26r44" // cols 0..3
-        val rightFrames = "p6r42p11r44" // cols 5..10
-        val touchingFrames = "p4r42p11r44" // cols 3..10 (touches col 3)
+        val leftFrames = "p1r42p4r43p26r44" // cols 0..3, holds {1, 4, 26}
+        val rightFrames = "p6r42p11r44" // cols 5..10, holds {6, 11}
+        val sameColDifferentHold = "p15r42p11r44" // cols 3..10, holds {15, 11} (no shared hold!)
+        val sharedHoldFrames = "p4r42p11r44" // cols 3..10, holds {4, 11} (shares hold 4!)
 
-        assertEquals(HorizontalSpan(0, 3), DualBoulderPolicy.moonBoardHorizontalSpan(leftFrames))
-        assertEquals(HorizontalSpan(5, 10), DualBoulderPolicy.moonBoardHorizontalSpan(rightFrames))
-        assertTrue(DualBoulderPolicy.canDisplayMoonBoardTogether(leftFrames, rightFrames))
-        assertFalse(DualBoulderPolicy.canDisplayMoonBoardTogether(leftFrames, touchingFrames))
-        assertEquals(4f, DualBoulderPolicy.dividerX(HorizontalSpan(0, 3), HorizontalSpan(5, 10)))
+        assertTrue(DualBoulderPolicy.canDisplayMoonBoardTogether(leftFrames, rightFrames, allowOverlap = false))
+        assertFalse(DualBoulderPolicy.canDisplayMoonBoardTogether(leftFrames, sameColDifferentHold, allowOverlap = false))
+        assertTrue(DualBoulderPolicy.canDisplayMoonBoardTogether(leftFrames, sameColDifferentHold, allowOverlap = true))
+        assertFalse(DualBoulderPolicy.canDisplayMoonBoardTogether(leftFrames, sharedHoldFrames, allowOverlap = false))
+        assertFalse(DualBoulderPolicy.canDisplayMoonBoardTogether(leftFrames, sharedHoldFrames, allowOverlap = true))
     }
 
     @Test
     fun moonBoardOutOfRangeHoldFailsClosed() {
         // Mini MoonBoard has 12 rows -> max holdId = 132. Hold 150 is out of range.
         assertNull(DualBoulderPolicy.moonBoardHorizontalSpan("p1r42p150r44", gridRows = 12))
+        assertNull(DualBoulderPolicy.moonBoardHoldIds("p1r42p150r44", gridRows = 12))
     }
 
     @Test

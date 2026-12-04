@@ -27,12 +27,27 @@ enum class BoulderSide {
 }
 
 /**
+ * Compatibility result for pairing a candidate boulder with the active boulder.
+ *
+ * When the two boulders are strictly horizontally separated, [side] tells which
+ * side the candidate occupies relative to the active boulder and [dividerX] is
+ * the midpoint X coordinate between them. When horizontal overlap is allowed
+ * and the boulders overlap horizontally (while still sharing zero holds), both
+ * [side] and [dividerX] are `null`.
+ */
+data class DualBoulderMatch(
+    val side: BoulderSide?,
+    val dividerX: Float?,
+)
+
+/**
  * Pure policy for displaying two boulders simultaneously on one board.
  *
- * Two boulders may be shown together if and only if they are strictly
- * horizontally separated: the rightmost hold of the left boulder lies
- * strictly to the left of the leftmost hold of the right boulder
- * (`maxX(left) < minX(right)`).
+ * - Default (`allowOverlap = false`): the two boulders must be strictly
+ *   horizontally separated (`maxX(left) < minX(right)`), which also implies
+ *   zero shared holds.
+ * - Overlap mode (`allowOverlap = true`): the two boulders may overlap
+ *   horizontally, **but they must never share any hold** (disjoint hold IDs).
  *
  * All calculations fail closed: empty hold sets or holds with missing /
  * out-of-range coordinates return `null` and cannot be paired.
@@ -113,6 +128,42 @@ object DualBoulderPolicy {
     }
 
     /**
+     * Fast extraction of placement IDs from a raw Aurora `frames` string.
+     * Returns `null` if [frames] is blank or contains no holds.
+     */
+    fun placementIdsFromFrames(frames: String): Set<Int>? {
+        if (frames.isBlank()) return null
+        if (BoardClimbParser.isClimbConcat(frames)) {
+            val ids = BoardClimbParser.parseFrames(frames).mapTo(HashSet()) { it.placementId }
+            return ids.ifEmpty { null }
+        }
+        val ids = HashSet<Int>()
+        var i = 0
+        val n = frames.length
+        while (i < n) {
+            if (frames[i] != 'p') {
+                i++
+                continue
+            }
+            var j = i + 1
+            var id = 0
+            var digits = false
+            while (j < n && frames[j] in '0'..'9') {
+                id = id * 10 + (frames[j] - '0')
+                j++
+                digits = true
+            }
+            if (digits && j < n && frames[j] == 'r') {
+                ids.add(id)
+                i = j + 1
+            } else {
+                i = maxOf(j, i + 1)
+            }
+        }
+        return ids.ifEmpty { null }
+    }
+
+    /**
      * Compute the horizontal span of a MoonBoard climb's `frames` string in
      * 0-based column coordinates (`0 = A` .. `10 = K`).
      * Returns `null` if empty or if any hold id is outside the variant's grid.
@@ -136,6 +187,59 @@ object DualBoulderPolicy {
         return HorizontalSpan(minCol, maxCol)
     }
 
+    /**
+     * Extract MoonBoard hold IDs (1..11*gridRows) from [frames].
+     * Fails closed (`null`) if empty or if any hold is outside the grid.
+     */
+    fun moonBoardHoldIds(
+        frames: String,
+        gridRows: Int = MoonBoardVariant.GRID_ROWS,
+    ): Set<Int>? {
+        if (frames.isBlank()) return null
+        val parsed = MoonBoardFrameEncoder.parseHolds(frames)
+        if (parsed.isEmpty()) return null
+        val maxHoldId = MoonBoardVariant.GRID_COLUMNS * gridRows
+        val ids = HashSet<Int>(parsed.size)
+        for ((holdId, _) in parsed) {
+            if (holdId !in 1..maxHoldId) return null
+            ids.add(holdId)
+        }
+        return ids
+    }
+
+    /** True when both hold sets are non-empty and share zero holds. */
+    fun sharesNoHolds(firstIds: Set<Int>?, secondIds: Set<Int>?): Boolean =
+        !firstIds.isNullOrEmpty() &&
+            !secondIds.isNullOrEmpty() &&
+            firstIds.none { it in secondIds }
+
+    /**
+     * Evaluate whether [candidateSpan]/[candidateIds] can be displayed alongside
+     * [primarySpan]/[primaryIds] under [allowOverlap].
+     *
+     * Shared holds are ALWAYS rejected regardless of [allowOverlap].
+     * When [allowOverlap] is false, strict horizontal separation is additionally required.
+     */
+    fun match(
+        primarySpan: HorizontalSpan?,
+        primaryIds: Set<Int>?,
+        candidateSpan: HorizontalSpan?,
+        candidateIds: Set<Int>?,
+        allowOverlap: Boolean,
+    ): DualBoulderMatch? {
+        if (!sharesNoHolds(primaryIds, candidateIds)) return null
+        val horizontallyDisjoint = canDisplayTogether(primarySpan, candidateSpan)
+        if (!allowOverlap && !horizontallyDisjoint) return null
+        return if (horizontallyDisjoint && primarySpan != null && candidateSpan != null) {
+            DualBoulderMatch(
+                side = sideOf(candidateSpan, primarySpan),
+                dividerX = dividerX(primarySpan, candidateSpan),
+            )
+        } else {
+            DualBoulderMatch(side = null, dividerX = null)
+        }
+    }
+
     /** True when both spans are known and strictly horizontally disjoint. */
     fun canDisplayTogether(first: HorizontalSpan?, second: HorizontalSpan?): Boolean =
         first != null && second != null && first.isDisjointFrom(second)
@@ -145,20 +249,28 @@ object DualBoulderPolicy {
         firstHolds: List<BoardHold>,
         secondHolds: List<BoardHold>,
         xByPlacement: Map<Int, Long>,
-    ): Boolean = canDisplayTogether(
-        horizontalSpan(firstHolds, xByPlacement),
-        horizontalSpan(secondHolds, xByPlacement),
-    )
+        allowOverlap: Boolean = false,
+    ): Boolean = match(
+        primarySpan = horizontalSpan(firstHolds, xByPlacement),
+        primaryIds = firstHolds.mapTo(HashSet()) { it.placementId },
+        candidateSpan = horizontalSpan(secondHolds, xByPlacement),
+        candidateIds = secondHolds.mapTo(HashSet()) { it.placementId },
+        allowOverlap = allowOverlap,
+    ) != null
 
     /** Convenience check directly from two MoonBoard frame strings. */
     fun canDisplayMoonBoardTogether(
         firstFrames: String,
         secondFrames: String,
         gridRows: Int = MoonBoardVariant.GRID_ROWS,
-    ): Boolean = canDisplayTogether(
-        moonBoardHorizontalSpan(firstFrames, gridRows),
-        moonBoardHorizontalSpan(secondFrames, gridRows),
-    )
+        allowOverlap: Boolean = false,
+    ): Boolean = match(
+        primarySpan = moonBoardHorizontalSpan(firstFrames, gridRows),
+        primaryIds = moonBoardHoldIds(firstFrames, gridRows),
+        candidateSpan = moonBoardHorizontalSpan(secondFrames, gridRows),
+        candidateIds = moonBoardHoldIds(secondFrames, gridRows),
+        allowOverlap = allowOverlap,
+    ) != null
 
     /**
      * Which side [target] sits on relative to [other], or `null` if they overlap.
